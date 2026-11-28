@@ -4,8 +4,11 @@
   python3 outage_guide.py build                             -> index.html, README.md and .gitignore; links go
                                                                to the original sources, or to files in this repo
   python3 outage_guide.py local DIR                         -> DIR/START_HERE.html, links go to files in DIR
-  python3 outage_guide.py download [DIR] [--with-wikipedia] -> download the library into DIR (default: this
+  python3 outage_guide.py download [DIR]                    -> download the library into DIR (default: this
                                                                folder), then build DIR/START_HERE.html
+  python3 outage_guide.py pack OUT [--full]                 -> OUT/berlin-outage-guide-mini.zip: the shareable files
+                                                               and START_HERE.html; --full also writes ...-full.zip,
+                                                               which adds medical Wikipedia (CC BY-SA)
 
 The repo ships only files that may be shared: US government works (public domain), Wikipedia and
 Appropedia articles (CC BY-SA) and OpenStreetMap data (ODbL). Everything else comes from its publisher.
@@ -19,11 +22,15 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
 REPO_URL = "https://github.com/morganrivers/berlin-outage-guide"
+PACK_TAG = "offline-pack"   # GitHub release that the workflow keeps up to date with the zips below
+PACKS = {"mini": "berlin-outage-guide-mini.zip", "full": "berlin-outage-guide-full.zip"}
+FULL_ZIMS = [("zim/wikipedia/", "wikipedia_en_medicine_nopic")]   # Wikipedia is CC BY-SA, so it may be shared
 UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 KIWIX = "https://download.kiwix.org/"
 HESP = "https://hesperian.org/wp-content/uploads/pdf/"
@@ -94,11 +101,21 @@ KATL_FK = "berlin/friedrichshain_kreuzberg_kat_leuchttuerme.html"
 BWB_PUMPS = "berlin/bwb_notbrunnen.html"
 CDC_WATER = "emergency_guides/CDC_Make_Water_Safe_During_Emergency.pdf"
 RBB_JAN = "berlin/rbb24_blackout_january_2026.html"
+BBK_DE = "emergency_guides/BBK_Stromausfall_Vorsorge_und_Selbsthilfe_DE.pdf"
+ERC = "emergency_guides/ERC_Guidelines_for_Everyone_2025.pdf"
+MSF = "emergency_guides/MSF_Essential_Drugs_2026.pdf"
+BBK_MEDS = "emergency_guides/BBK_Medicine_cabinet_EN.pdf"
+FDA_INSULIN = "emergency_guides/FDA_Insulin_Storage_and_Switching_in_Emergency.pdf"
+CDC_CO = "emergency_guides/CDC_Carbon_Monoxide_Danger_flyer.pdf"
+FOOD_CHARTS = "emergency_guides/FoodSafetyGov_Food_Safety_During_Power_Outage.pdf"
+TWIN_BUCKET = "emergency_guides/RDPO_Twin_Bucket_Emergency_Toilet_flyer.pdf"
+WHO_DWM = "emergency_guides/WHO_Doing_What_Matters_in_Times_of_Stress_2020.pdf"
+CDC_DISAB = "emergency_guides/CDC_Emergency_Preparedness_People_with_Disabilities.pdf"
 SOURCES = {s.path: s for s in [
     Source(BBK_EN, "BBK (German federal civil protection office): Planning ahead for crises and disasters, English, Nov 2025",
            "https://www.ettlingen.de/site/Ettlingen-2021/get/params_E1441149346_Dattachment/3856928/BBK-Planning-ahead-for-crises-and-disasters_English%20November%202025.pdf", "file"),
-    Source("emergency_guides/BBK_Stromausfall_Vorsorge_und_Selbsthilfe_DE.pdf", "BBK: Stromausfall, Vorsorge und Selbsthilfe (German, older)",
-           "https://epflicht.ulb.uni-bonn.de/download/pdf/786332", "file"),
+    Source(BBK_DE, "BBK: Stromausfall, Vorsorge und Selbsthilfe (German, October 2026)",
+           "https://www.bbk.bund.de/SharedDocs/Downloads/DE/Mediathek/Publikationen/Buergerinformationen/stromausfall-vorsorge-selbsthilfe.pdf?__blob=publicationFile&v=17", "file"),
     Source("emergency_guides/FEMA_Power_Outage_sheet.pdf", "FEMA: Be prepared for a power outage, V-1008, Dec 2023 (US government work, public domain)",
            "https://www.cpp.edu/em/documents/power-outage-safety-tips-readygov-pdf.pdf", "repo"),
     Source(FEMA_READY, "FEMA: Are You Ready? US citizen preparedness guide (US government work, public domain)",
@@ -143,6 +160,25 @@ SOURCES = {s.path: s for s in [
            "https://www.cdc.gov/water-emergency/media/pdfs/make-water-safe-during-emergency-p.pdf", "repo"),
     Source(RBB_JAN, "rbb24: live blog of the January 2026 blackout in south-west Berlin; water and sewage kept running (saved web page)",
            "https://www.rbb24.de/panorama/beitrag/2026/01/berlin-sueden-massiver-stromausfall-nikolassee-zehlendorf-wannsee-lichterfelde-verteilerstation-brand.html", "file"),
+    Source(ERC, "European Resuscitation Council: Guidelines 2025 for Everyone, CPR and first aid for lay people",
+           "https://www.erc.edu/media/p5ymaeej/gl2025_layperson_book_ipdf-v11-e.pdf", "file"),
+    Source(MSF, "MSF (Doctors Without Borders): Essential Drugs, practical guidelines, January 2026. A reference for health workers",
+           "https://medicalguidelines.msf.org/sites/default/files/pdf/guideline-339-en.pdf", "file"),
+    Source(BBK_MEDS, "BBK: Medicine cabinet, what to keep at home (English web page saved as PDF)",
+           "https://www.bbk.bund.de/EN/Prepare-for-disasters/Personal-Preparedness/Medicine-cabinet/medicine-cabinet_node.html", "print"),
+    Source(FDA_INSULIN, "US FDA: Insulin storage and switching between products in an emergency, Sept 2026 (US government work, public domain; web page saved as PDF)",
+           "https://www.fda.gov/drugs/emergency-preparedness-drugs/information-regarding-insulin-storage-and-switching-between-products-emergency", "repo"),
+    Source(CDC_CO, "CDC: Carbon monoxide, one-page danger flyer (US government work, public domain)",
+           "https://www.cdc.gov/carbon-monoxide/media/pdfs/Flyer_Danger.pdf", "repo"),
+    Source(FOOD_CHARTS, "FoodSafety.gov: Food safety during a power outage, fridge and freezer charts, 2024 (US government work, public domain; web page saved as PDF)",
+           "https://www.foodsafety.gov/food-safety-charts/food-safety-during-power-outage", "repo"),
+    Source(TWIN_BUCKET, "Portland-area RDPO (PublicAlerts): Emergency toilet, twin bucket system, one-page flyer",
+           "https://drive.google.com/uc?export=download&id=1d2CTMeX4VzRDpvr06gUK_7ace_cWR97Z", "file", web="https://www.publicalerts.org/toilet"),
+    Source(WHO_DWM, "WHO: Doing What Matters in Times of Stress, an illustrated guide, 2020",
+           "https://iris.who.int/server/api/core/bitstreams/65bb7c04-5180-4773-a0d8-0d5be2cc35a0/content", "file",
+           web="https://www.who.int/publications/i/item/9789240003927"),
+    Source(CDC_DISAB, "CDC: Emergency kit and emergency plan for people with disabilities, 2024 (US government work, public domain; two web pages saved as one PDF)",
+           "https://www.cdc.gov/disability-emergency-preparedness/people-with-disabilities/build-a-kit.html", "repo"),
     article("Bucket_toilet"),
     article("Emergency_sanitation"),
     article("Carbon_monoxide_poisoning"),
@@ -150,16 +186,12 @@ SOURCES = {s.path: s for s in [
     article("Water_supply_and_purification_for_emergencies", site="Appropedia"),
 ]}
 
-# (Kiwix folder, file name prefix, size note, needs --with-wikipedia)
+# (Kiwix folder, file name prefix, size note). The zimgit bundles of mixed-quality books were dropped for the
+# one-per-topic documents in SOURCES; the knots bundle stays, because its knot guide exists nowhere else.
 ZIMS = [
-    ("zim/wikipedia/", "wikipedia_en_medicine_nopic", "1.0 GB, medical Wikipedia articles", False),
-    ("zim/other/", "appropedia_en_all_maxi", "0.6 GB, appropriate technology wiki", False),
-    ("zim/other/", "zimgit-post-disaster_en", "0.6 GB, post-disaster guides", False),
-    ("zim/other/", "zimgit-food-preparation_en", "0.1 GB, food preparation", False),
-    ("zim/other/", "zimgit-medicine_en", "0.1 GB, medicine guides", False),
-    ("zim/other/", "zimgit-water_en", "20 MB, water guides", False),
-    ("zim/other/", "zimgit-knots_en", "30 MB, knots", False),
-    ("zim/wikipedia/", "wikipedia_en_top_nopic", "2.6 GB, the most read Wikipedia articles, no pictures", True),
+    ("zim/wikipedia/", "wikipedia_en_medicine_nopic", "1.0 GB, medical Wikipedia articles"),
+    ("zim/wikipedia/", "wikipedia_en_top_nopic", "2.6 GB, the most read Wikipedia articles, no pictures"),
+    ("zim/other/", "zimgit-knots_en", "30 MB, knots"),
 ]
 
 
@@ -242,8 +274,8 @@ def manual_steps():
         else:
             site = src.url.split("/")[2]
             rows.append(f'<tr><td><code>{html.escape(path)}</code></td><td><a href="{html.escape(src.url)}">{html.escape(site)}</a>. {HOW[src.get]}</td></tr>')
-    zims = "\n".join(f'<li><code>{p}_YYYY-MM.zim</code> ({html.escape(n)}{"; optional" if opt else ""}): the newest one in '
-                     f'<a href="{KIWIX}{f}">{KIWIX}{f}</a></li>' for f, p, n, opt in ZIMS)
+    zims = "\n".join(f'<li><code>{p}_YYYY-MM.zim</code> ({html.escape(n)}): the newest one in '
+                     f'<a href="{KIWIX}{f}">{KIWIX}{f}</a></li>' for f, p, n in ZIMS)
     return f"""<ol>
 <li>Get this repo: on <a href="{REPO_URL}">its GitHub page</a> click Code, then Download ZIP. Unzip it.
 The files that may be shared are already in it.</li>
@@ -261,6 +293,27 @@ The files that may be shared are already in it.</li>
 </ol>"""
 
 
+def by_topic(g):
+    """One best document per need, so nobody has to wade through the library in a hurry."""
+    a = g.a
+    rows = [("Illness and injury", a(WTND, "Where There Is No Doctor")),
+            ("CPR and first aid", a(ERC, "ERC Guidelines for Everyone")),
+            ("Teeth", a(DENT, "Where There Is No Dentist")),
+            ("Medicines and doses (for health workers)", a(MSF, "MSF Essential Drugs")),
+            ("What medicines to keep at home", a(BBK_MEDS, "BBK Medicine cabinet")),
+            ("Insulin", a(FDA_INSULIN, "FDA insulin storage and switching")),
+            ("Stocking up before an outage", f'{a(BBK_EN, "BBK checklist", 34)}; German: {a(BBK_DE, "BBK Stromausfall")}'),
+            ("Carbon monoxide", a(CDC_CO, "CDC carbon monoxide flyer")),
+            ("Making water safe", a(CDC_WATER, "CDC Make water safe")),
+            ("Food after a power cut", a(FOOD_CHARTS, "FoodSafety.gov fridge and freezer charts")),
+            ("Toilet when you cannot flush", a(TWIN_BUCKET, "Twin bucket toilet flyer")),
+            ("Stress and anxiety", a(WHO_DWM, "WHO Doing What Matters in Times of Stress")),
+            ("People with disabilities", a(CDC_DISAB, "CDC kit and plan for people with disabilities")),
+            ("Knots", "the knots ZIM file, in Kiwix")]
+    return ("<h3>One document per topic</h3>\n<table><tr><th>Need</th><th>Document</th></tr>\n"
+            + "\n".join(f"<tr><td>{html.escape(n)}</td><td>{d}</td></tr>" for n, d in rows) + "\n</table>")
+
+
 def library_section(g):
     if g.mode == "web":
         return f"""<p>This guide links to its sources online. Files that may be shared are in <a href="{REPO_URL}">the repo</a>.
@@ -269,26 +322,43 @@ To have every source offline, plus offline wikis with a reader, use the script o
 <ol>
 <li>Install <code>git</code>, <code>curl</code> and <code>python3</code>. Chrome or Chromium saves one web page as PDF.</li>
 <li>Run <code>git clone {REPO_URL}</code></li>
-<li>Run <code>berlin-outage-guide/download.sh</code>. It downloads about 2.6 GB into the cloned folder.
-Add <code>--with-wikipedia</code> for the 2.6 GB general Wikipedia as well. To use another folder, give it as the first argument.</li>
+<li>Run <code>berlin-outage-guide/download.sh</code>. It downloads about 3.8 GB into the cloned folder.
+To use another folder, give it as the first argument.</li>
 <li>Open <code>berlin-outage-guide/START_HERE.html</code>. It is this guide, with every link going to a file on your disk.</li>
 </ol>
 <h3>By hand (Windows, Mac, or without the script)</h3>
 {manual_steps()}
-<p>Medicine books: {g.a(WTND, "Where There Is No Doctor")}, {g.a(DENT, "Where There Is No Dentist")}.
-Checklists to stock up: {g.a(BBK_EN, "BBK checklist", 34)}; {g.a(FEMA_READY, "FEMA Are You Ready")}.</p>"""
+{by_topic(g)}"""
     appimages = sorted(p.name for p in g.lib.glob("kiwix-desktop*.appimage"))
     reader = (f"run <code>{html.escape(appimages[-1])}</code> in this folder and open the <code>.zim</code> files with it"
-              if appimages else "the Kiwix reader is missing; run download.sh again")
+              if appimages else 'install the free <a href="https://kiwix.org/en/applications/">Kiwix app</a> and open the <code>.zim</code> files with it')
     zims = ", ".join(sorted(p.name for p in g.lib.glob("*.zim"))) or "none downloaded"
+    serve = ('<li>Search across all ZIM files: <code>kiwix-tools/kiwix-serve --port 8181 *.zim</code>, then open '
+             '<code>http://127.0.0.1:8181</code> in a browser. This works offline.</li>\n'
+             if (g.lib / "kiwix-tools/kiwix-serve").is_file() else "")
     return f"""<ul>
 <li>Offline wikis (ZIM files): {html.escape(zims)}.</li>
 <li>Open the reader: {reader}.</li>
-<li>Search across all ZIM files: <code>kiwix-tools/kiwix-serve --port 8181 *.zim</code>, then open <code>http://127.0.0.1:8181</code> in a browser. This works offline.</li>
-<li>Useful searches: carbon monoxide poisoning, hypothermia, water purification, oral rehydration therapy, first aid, food preservation, solar cooker, rainwater harvesting.</li>
-<li>Medicine: {g.a(WTND, "Where There Is No Doctor")}, {g.a(DENT, "Where There Is No Dentist")} (chapter PDFs in <code>{CHAPTERS}</code>).</li>
-<li>Checklists to stock up before an outage: {g.a(BBK_EN, "BBK checklist", 34)}; {g.a(FEMA_READY, "FEMA Are You Ready")}.</li>
-</ul>"""
+{serve}<li>Useful searches: carbon monoxide poisoning, hypothermia, water purification, oral rehydration therapy, first aid, food preservation, solar cooker, rainwater harvesting.</li>
+<li>Where There Is No Doctor and Where There Is No Dentist are chapter PDFs in <code>{CHAPTERS}</code>.</li>
+</ul>
+{by_topic(g)}"""
+
+
+def download_box(g):
+    if g.mode != "web":
+        return ""
+    base = f"{REPO_URL}/releases/download/{PACK_TAG}/"
+    return f"""<div class="box"><b>Download it all for offline use (no account or tools needed)</b>
+<ul>
+<li><a href="{base}{PACKS['mini']}">Mini pack</a> (about 15 MB zip): this guide, the offline map, the pump list and every
+document that may be shared. Unzip it and open <code>START_HERE.html</code>. Fits on any phone.</li>
+<li><a href="{base}{PACKS['full']}">Full pack</a> (about 1.1 GB zip): the mini pack plus medical Wikipedia, which you read with
+the free <a href="https://kiwix.org/en/applications/">Kiwix app</a>. For the most-read Wikipedia articles as well (2.6 GB),
+use the Kiwix app's own library: search "wikipedia top".</li>
+</ul>
+<p class="src">Some books (Where There Is No Doctor, MSF, ERC, WHO, BBK) may not be republished, so the packs link to them instead.
+Download those from the publishers while you are online.</p></div>"""
 
 
 def body(g, n_pumps, table, n_points):
@@ -299,11 +369,12 @@ def body(g, n_pumps, table, n_points):
     strom = "berlin/berlin_stromausfall.html"
     rufn = "berlin/berlin_rufnummern.html"
     where = ("Links open the original sources online, or the copy in this repo. The last section shows how to get all of them offline."
-             if g.mode == "web" else "Every link opens a file in this folder; nothing needs the internet.")
+             if g.mode == "web" else "Links open the files in this folder. A document that is not in the folder links to its website instead.")
     return f"""<h1>Power outage in Berlin: first minutes to first week</h1>
 <p class="warn"><b>Claude Opus 5.5, an AI model, wrote this entire guide. I am not responsible for your safety.
 Treat it as an unreviewed guide that may be incorrect. Still, it is better than nothing.
 I also put together a large offline library: the last section shows how to download it, with a script on Linux or by hand.</b></p>
+{download_box(g)}
 <p><b>Offline map:</b> {a(MAP, "berlin_emergency_map.html")} shows every Kat-Leuchtturm, hand pump, hospital, fire and police station in Berlin.
 It is one file that opens in any browser without internet or an app. Save it to your phone now. Press and hold a spot to list the nearest of each.</p>
 <p class="src">Written 22 Nov 2026 for a 4th floor flat, two or three adults, radiator heating. {where}
@@ -575,7 +646,7 @@ def get_kiwix(lib):
         assert (tools / "kiwix-serve").is_file(), f"kiwix-serve not found in {name}"
 
 
-def download(lib, with_wikipedia):
+def download(lib):
     lib.mkdir(parents=True, exist_ok=True)
     failed = []
 
@@ -592,16 +663,42 @@ def download(lib, with_wikipedia):
             continue
         attempt(path, get_source, src, lib)
     attempt("Kiwix reader and kiwix-serve", get_kiwix, lib)
-    for folder, prefix, note, optional in ZIMS:
-        if optional and not with_wikipedia:
-            print(f"skip {prefix} ({note}); add --with-wikipedia to get it")
-            continue
+    for folder, prefix, note in ZIMS:
         attempt(f"{prefix} ({note})", get_zim, folder, prefix, lib)
     missing = build_local(lib)
     if failed or missing:
         print(f"\n{len(failed)} downloads FAILED: {failed}\nRun the script again to retry them.", file=sys.stderr)
         sys.exit(1)
     print(f"\nDone. Open {lib / 'START_HERE.html'}")
+
+
+def zip_folder(folder, out):
+    """Zips folder as one top-level folder. PDFs and ZIMs are already compressed, so they are stored as they are."""
+    tmp = out.with_name(out.name + ".part")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for f in sorted(folder.rglob("*")):
+            if f.is_file():
+                kind = zipfile.ZIP_STORED if f.suffix in (".pdf", ".zim") else zipfile.ZIP_DEFLATED
+                z.write(f, Path(folder.name) / f.relative_to(folder), compress_type=kind)
+    tmp.rename(out)
+    print(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB)")
+
+
+def pack(out, full):
+    """The release zips: no download step and no tools needed, for people who just want the files."""
+    out.mkdir(parents=True, exist_ok=True)
+    folder = out / "berlin-outage-guide"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    build_local(folder)  # copies every file this repo may share, links the rest online
+    zip_folder(folder, out / PACKS["mini"])
+    assert (out / PACKS["mini"]).stat().st_size < 30e6, "the mini pack should stay under 30 MB"
+    if full:
+        for f, prefix in FULL_ZIMS:
+            get_zim(f, prefix, folder)
+        build_local(folder)  # lists the ZIM files now present
+        zip_folder(folder, out / PACKS["full"])
+    shutil.rmtree(folder)
 
 
 def main():
@@ -611,14 +708,18 @@ def main():
     sub.add_parser("local").add_argument("dir", type=Path)
     d = sub.add_parser("download")
     d.add_argument("dir", type=Path, nargs="?", default=REPO)
-    d.add_argument("--with-wikipedia", action="store_true", help="also get the 2.6 GB general Wikipedia")
+    pk = sub.add_parser("pack")
+    pk.add_argument("out", type=Path)
+    pk.add_argument("--full", action="store_true", help="also build the full pack with medical Wikipedia (downloads 1 GB)")
     args = ap.parse_args()
     if args.cmd == "build":
         build_web()
     elif args.cmd == "local":
         build_local(args.dir.expanduser().resolve())
+    elif args.cmd == "pack":
+        pack(args.out.expanduser().resolve(), args.full)
     else:
-        download(args.dir.expanduser().resolve(), args.with_wikipedia)
+        download(args.dir.expanduser().resolve())
 
 
 if __name__ == "__main__":
