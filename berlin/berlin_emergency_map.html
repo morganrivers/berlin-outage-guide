@@ -1002,26 +1002,32 @@ const LabelLayer = L.Layer.extend({
         let w = wOf.get(f.name); if (w === undefined) { w = g.measureText(f.name).width; wOf.set(f.name, w); }
         const rg = f.rings[0], P = [];
         for (let i = 0; i < rg.length; i += 2) P.push([rg[i] * s - ox, rg[i + 1] * s - oy]);
-        let i0 = 0;
-        while (i0 < P.length - 1) {
-          const a0 = Math.atan2(P[i0 + 1][1] - P[i0][1], P[i0 + 1][0] - P[i0][0]);
-          let i1 = i0 + 1;
-          while (i1 < P.length - 1) {
-            const a1 = Math.atan2(P[i1 + 1][1] - P[i1][1], P[i1 + 1][0] - P[i1][0]);
-            let d = Math.abs(a1 - a0); if (d > Math.PI) d = 2 * Math.PI - d;
-            if (d > 0.35) break;
-            i1++;
-          }
-          const ax = P[i0][0], ay = P[i0][1], bx = P[i1][0], by = P[i1][1], ch = Math.hypot(bx - ax, by - ay);
-          if (ch >= w + 14) {
-            const n = Math.max(1, Math.floor(ch / 420));
-            for (let k = 0; k < n; k++) {
-              const t = (k + 0.5) / n, mx = ax + (bx - ax) * t, my = ay + (by - ay) * t;
-              if (mx < 10 || my < 10 || mx > size.x - 10 || my > size.y - 10) continue;
-              cands.push({ n: f.name, w, mx, my, a: Math.atan2(by - ay, bx - ax), c: f.c, L: ch });
+        // Place names ON the road: slide along the street and use only stretches
+        // where the road stays within ~2.5 px of a straight line for the whole
+        // name. (A straight line between two points of a curving road can sit
+        // well off the road, which put names beside their streets.)
+        const cum = [0];
+        for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+        const Lt = cum[cum.length - 1], half = w / 2 + 6;
+        if (Lt < 2 * half) continue;
+        let j = 0;
+        const at = d => { while (j > 0 && cum[j] > d) j--; while (j < cum.length - 2 && cum[j + 1] < d) j++;
+          const t = (d - cum[j]) / ((cum[j + 1] - cum[j]) || 1); return [P[j][0] + (P[j + 1][0] - P[j][0]) * t, P[j][1] + (P[j + 1][1] - P[j][1]) * t, j]; };
+        for (let b0 = 0; b0 < Lt; b0 += 420) {
+          let best = null;
+          for (let c = Math.max(half, b0); c <= Math.min(Lt - half, b0 + 420); c += 10) {
+            const A = at(c - half), B = at(c + half), ab = Math.hypot(B[0] - A[0], B[1] - A[1]);
+            if (ab < 2 * half * 0.98) continue;
+            let dev = 0;
+            for (let k = A[2] + 1; k <= B[2]; k++) {
+              const d = Math.abs((B[0] - A[0]) * (A[1] - P[k][1]) - (A[0] - P[k][0]) * (B[1] - A[1])) / ab; if (d > dev) dev = d;
             }
+            if (dev > 2.5) continue;
+            const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+            if (mx < 10 || my < 10 || mx > size.x - 10 || my > size.y - 10) continue;
+            if (!best || dev < best.dev) best = { dev, mx, my, a: Math.atan2(B[1] - A[1], B[0] - A[0]) };
           }
-          i0 = i1;
+          if (best) cands.push({ n: f.name, w, mx: best.mx, my: best.my, a: best.a, c: f.c, L: Lt });
         }
       }
       cands.sort((p, q) => p.c - q.c || q.L - p.L);
