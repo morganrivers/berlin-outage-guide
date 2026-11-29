@@ -665,6 +665,11 @@ svg.leaflet-image-layer.leaflet-interactive path {
 		print-color-adjust: exact;
 		}
 	}
+#inst{position:absolute;left:10px;bottom:64px;z-index:1002;box-sizing:border-box;width:min(420px,calc(100% - 20px));padding:10px 12px;display:none;align-items:center;gap:10px}
+#inst p{margin:0;flex:1 1 auto;min-width:0}
+#inst button{flex:0 0 auto}
+#inst .go{background:#d7191c;color:#fff;border-radius:4px;font-weight:600}
+#inst .x{border:0;background:none;font-size:20px;line-height:1;cursor:pointer;padding:0 2px;color:#555}
 .me-icon{background:none;border:0}
 .me-pulse{position:absolute;inset:0;border-radius:50%;background:rgba(255,0,170,.35);animation:mepulse 1.8s ease-out infinite}
 .me-dot{position:absolute;left:11px;top:11px;width:14px;height:14px;border-radius:50%;background:#000;border:4px solid #fff;box-shadow:0 0 0 3px #ff00aa,0 1px 4px rgba(0,0,0,.6)}
@@ -716,9 +721,11 @@ html,body{height:100%;margin:0;font-family:-apple-system,Segoe UI,Helvetica,Aria
 </div>
 <div id="status" class="panel"></div>
 <div id="near" class="panel"></div>
+<div id="inst" class="panel" role="dialog" aria-label="Install this map"><p></p><button class="btn go" hidden>Install</button><button class="x" aria-label="Not now">×</button></div>
 <details id="info" class="panel">
   <summary>About this map</summary>
   <p>Works offline. Tap any point for details. To see the nearest emergency centre, water, hospital and more, <b>press and hold</b> a spot on the map (phone; double-tap and slide to zoom), <b>double-click or right-click</b> it (computer), or press <b>My location</b>.</p>
+  <p><b>Use it without internet, GPS included:</b> install it from the online version. Android: Chrome menu ⋮, then <b>Install app</b> or <b>Add to home screen</b>. iPhone: Safari, <b>Share</b>, then <b>Add to Home Screen</b>.</p>
   <p><span class="dot" style="background:#d7191c"></span><b>Emergency centres</b> (Katastrophenschutz-Leuchttürme): in a long, widespread outage, districts may open some of them; listen to the radio for which ones. They give information and can pass on emergency calls when phones are down. Don't count on charging, medical help, food or a bed. Some listed sites aren't ready yet. Reinickendorf also has smaller info points, and Lichtenberg, Mitte and Pankow run mobile centres with changing stops (not on the map).</p>
   <p><span class="dot" style="background:#1a9641"></span><b>Federal emergency wells</b> (BBK): kept for emergency water supply when the mains fail; about 30% of Berlin's pumps don't work. Signed "Kein Trinkwasser" in normal times: follow the authorities' instructions, and boil or treat the water before drinking. Neither removes chemicals.</p>
   <p><span class="dot" style="background:#2b83ba"></span><b>Other street pumps</b>: water not tested, also signed "Kein Trinkwasser". Boil or treat before drinking.</p>
@@ -1247,6 +1254,28 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
   navigator.serviceWorker.register("sw.js").catch(() => {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
+// Ask once to install: Chrome and Edge offer a real install prompt; on an iPhone
+// the page can only explain the Share menu. Not shown when already installed,
+// when opened as a file, or for 30 days after "not now".
+(() => {
+  const box = document.getElementById("inst"), txt = box.querySelector("p"), go = box.querySelector(".go");
+  const KEY = "installDismissed", DAY = 864e5;
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  let dismissed = 0; try { dismissed = +localStorage.getItem(KEY) || 0; } catch (e) {}
+  if (standalone || location.protocol !== "https:" || Date.now() - dismissed < 30 * DAY) return;
+  const show = t => { txt.textContent = t; box.style.display = "flex"; };
+  const hide = () => { box.style.display = "none"; };
+  box.querySelector(".x").onclick = () => { hide(); try { localStorage.setItem(KEY, Date.now()); } catch (e) {} };
+  let ev = null;
+  addEventListener("beforeinstallprompt", e => {
+    e.preventDefault(); ev = e; go.hidden = false;
+    show("Install this map so it opens without internet, GPS included.");
+  });
+  go.onclick = async () => { if (!ev) return; ev.prompt(); try { await ev.userChoice; } catch (e) {} ev = null; hide(); };
+  addEventListener("appinstalled", hide);
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (ios) setTimeout(() => show("To use this map without internet: tap Share, then Add to Home Screen."), 2500);
+})();
 </script>
 </body>
 </html>
