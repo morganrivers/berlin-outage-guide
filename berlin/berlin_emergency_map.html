@@ -699,6 +699,12 @@ html,body{height:100%;margin:0;font-family:-apple-system,Segoe UI,Helvetica,Aria
 #near .r .d{white-space:nowrap;color:#333}
 #status{position:absolute;top:56px;left:54px;z-index:1000;padding:6px 10px;display:none}
 </style>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#d7191c">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Berlin map">
 </head>
 <body>
 <div id="m"></div>
@@ -844,7 +850,7 @@ function drawTile(g, z, ox, oy) {
 }
 const BaseLayer = L.GridLayer.extend({
   createTile(c) {
-    const t = document.createElement("canvas"), r = Math.min(2, window.devicePixelRatio || 1);
+    const t = document.createElement("canvas"), r = Math.min(3, window.devicePixelRatio || 1);
     t.width = t.height = 256 * r; const g = t.getContext("2d"); g.scale(r, r);
     drawTile(g, c.z, c.x * 256, c.y * 256); return t;
   }
@@ -862,14 +868,22 @@ const baseLayer = new BaseLayer({ maxNativeZoom: 18, keepBuffer: 4 }).addTo(map)
 map.createPane("labels").style.zIndex = 450; map.getPane("labels").style.pointerEvents = "none";
 const LabelLayer = L.Layer.extend({
   onAdd(m) {
-    this._c = L.DomUtil.create("canvas", "", m.getPane("labels"));
+    this._c = L.DomUtil.create("canvas", "leaflet-zoom-animated", m.getPane("labels"));
     m.on("moveend zoomend resize", this._draw, this);
-    m.on("zoomstart", () => { this._c.style.display = "none"; });
+    // scale with the map while pinching or animating, instead of vanishing
+    m.on("zoom", () => this._follow(m.getCenter(), m.getZoom()));
+    m.on("zoomanim", e => this._follow(e.center, e.zoom));
     this._draw();
   },
+  _follow(center, zoom) {
+    const m = this._map; if (!this._center) return;
+    const scale = m.getZoomScale(zoom, this._zoom), half = m.getSize().multiplyBy(0.5);
+    const off = half.multiplyBy(-scale).add(m.project(this._center, zoom)).subtract(m._getNewPixelOrigin(center, zoom));
+    L.DomUtil.setTransform(this._c, off, scale);
+  },
   _draw() {
-    const m = this._map, size = m.getSize(), z = m.getZoom(), r = Math.min(2, window.devicePixelRatio || 1);
-    const c = this._c; c.style.display = "";
+    const m = this._map, size = m.getSize(), z = m.getZoom(), r = Math.min(3, window.devicePixelRatio || 1);
+    const c = this._c; c.style.display = ""; this._center = m.getCenter(); this._zoom = z;
     c.width = size.x * r; c.height = size.y * r; c.style.width = size.x + "px"; c.style.height = size.y + "px";
     L.DomUtil.setPosition(c, m.containerPointToLayerPoint([0, 0]));
     const g = c.getContext("2d"); g.scale(r, r);
@@ -928,27 +942,80 @@ const LabelLayer = L.Layer.extend({
       g.save(); g.font = "11px sans-serif"; g.textBaseline = "middle"; g.lineWidth = 3; g.strokeStyle = "rgba(255,255,255,.9)";
       g.strokeText(lab, x + 6, y); g.fillStyle = "#333"; g.fillText(lab, x + 6, y); g.restore();
     }
-    // street names along the longest visible segment
-    if (z >= 15) {
-      const fs = query(ox / s, oy / s, (ox + size.x) / s, (oy + size.y) / s).filter(f => f.t === "road" && f.name);
-      const byName = new Map();
-      for (const f of fs) {
-        const rg = f.rings[0];
-        for (let i = 2; i < rg.length; i += 2) {
-          const x1 = rg[i - 2] * s - ox, y1 = rg[i - 1] * s - oy, x2 = rg[i] * s - ox, y2 = rg[i + 1] * s - oy;
-          const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-          if (mx < 0 || my < 0 || mx > size.x || my > size.y) continue;
-          const L2 = Math.hypot(x2 - x1, y2 - y1);
-          const cur = byName.get(f.name); if (!cur || L2 > cur.L) byName.set(f.name, { L: L2, mx, my, a: Math.atan2(y2 - y1, x2 - x1), c: f.c });
+    // street names: along nearly straight stretches of each street, repeated on
+    // long streets. (One label per street on its longest single segment left
+    // most streets unnamed: a street is many short segments.)
+    if (z >= 14) {
+      const fs = query(ox / s, oy / s, (ox + size.x) / s, (oy + size.y) / s).filter(f => f.t === "road" && f.name && (z >= 15 || f.c <= 2));
+      const font = (z >= 17 ? "13px" : z >= 16 ? "12px" : "11px") + " sans-serif";
+      g.font = font;
+      const cands = [], wOf = new Map();
+      // join the pieces of each street end to end first: OSM splits a road into
+      // many short ways, too short on their own to carry a name at low zoom
+      const byN = new Map();
+      for (const f of fs) { if (!byN.has(f.name)) byN.set(f.name, []); byN.get(f.name).push({ r: f.rings[0], c: f.c }); }
+      const chains = [];
+      for (const [name, parts] of byN) {
+        const left = parts.map(q => ({ r: Array.from(q.r), c: q.c }));
+        while (left.length) {
+          let cur = left.pop(), grew = true;
+          while (grew) {
+            grew = false;
+            for (let i = 0; i < left.length; i++) {
+              const a = cur.r, b = left[i].r, al = a.length, bl = b.length;
+              const eq = (i1, j1, B) => a[i1] === B[j1] && a[i1 + 1] === B[j1 + 1];
+              let m = null;
+              if (eq(al - 2, 0, b)) m = a.concat(b.slice(2));
+              else if (eq(al - 2, bl - 2, b)) { const rb = []; for (let k = bl - 2; k >= 0; k -= 2) rb.push(b[k], b[k + 1]); m = a.concat(rb.slice(2)); }
+              else if (eq(0, bl - 2, b)) m = b.concat(a.slice(2));
+              else if (eq(0, 0, b)) { const rb = []; for (let k = bl - 2; k >= 0; k -= 2) rb.push(b[k], b[k + 1]); m = rb.concat(a.slice(2)); }
+              if (m) { cur = { r: m, c: Math.min(cur.c, left[i].c) }; left.splice(i, 1); grew = true; break; }
+            }
+          }
+          chains.push({ name, rings: [cur.r], c: cur.c });
         }
       }
-      const font = (z >= 17 ? "12px" : "11px") + " sans-serif";
-      [...byName.entries()].sort((a, b) => a[1].c - b[1].c || b[1].L - a[1].L).forEach(([n, v]) => {
-        g.font = font; const w = g.measureText(n).width; if (w + 8 > v.L) return;
-        let a = v.a; if (a > Math.PI / 2) a -= Math.PI; if (a < -Math.PI / 2) a += Math.PI;
-        const ex = Math.abs(Math.cos(a)) * w / 2 + 7, ey = Math.abs(Math.sin(a)) * w / 2 + 7;
-        if (free([v.mx - ex, v.my - ey, v.mx + ex, v.my + ey])) text(n, v.mx, v.my, font, "#333", a);
-      });
+      for (const f of chains) {
+        let w = wOf.get(f.name); if (w === undefined) { w = g.measureText(f.name).width; wOf.set(f.name, w); }
+        const rg = f.rings[0], P = [];
+        for (let i = 0; i < rg.length; i += 2) P.push([rg[i] * s - ox, rg[i + 1] * s - oy]);
+        let i0 = 0;
+        while (i0 < P.length - 1) {
+          const a0 = Math.atan2(P[i0 + 1][1] - P[i0][1], P[i0 + 1][0] - P[i0][0]);
+          let i1 = i0 + 1;
+          while (i1 < P.length - 1) {
+            const a1 = Math.atan2(P[i1 + 1][1] - P[i1][1], P[i1 + 1][0] - P[i1][0]);
+            let d = Math.abs(a1 - a0); if (d > Math.PI) d = 2 * Math.PI - d;
+            if (d > 0.35) break;
+            i1++;
+          }
+          const ax = P[i0][0], ay = P[i0][1], bx = P[i1][0], by = P[i1][1], ch = Math.hypot(bx - ax, by - ay);
+          if (ch >= w + 14) {
+            const n = Math.max(1, Math.floor(ch / 420));
+            for (let k = 0; k < n; k++) {
+              const t = (k + 0.5) / n, mx = ax + (bx - ax) * t, my = ay + (by - ay) * t;
+              if (mx < 10 || my < 10 || mx > size.x - 10 || my > size.y - 10) continue;
+              cands.push({ n: f.name, w, mx, my, a: Math.atan2(by - ay, bx - ax), c: f.c, L: ch });
+            }
+          }
+          i0 = i1;
+        }
+      }
+      cands.sort((p, q) => p.c - q.c || q.L - p.L);
+      const placed = new Map();
+      for (const v of cands) {
+        const pts = placed.get(v.n) || [];
+        if (pts.some(p => Math.hypot(p[0] - v.mx, p[1] - v.my) < 320)) continue;
+        let an = v.a; if (an > Math.PI / 2) an -= Math.PI; if (an < -Math.PI / 2) an += Math.PI;
+        // small boxes along the text, not one big box around rotated text
+        const ca = Math.cos(an), sa = Math.sin(an), h = 7, steps = Math.max(1, Math.ceil(v.w / 12)), bs = [];
+        const ex = Math.abs(ca) * v.w / 2 + 4, ey = Math.abs(sa) * v.w / 2 + 7;
+        if (v.mx - ex < 0 || v.my - ey < 0 || v.mx + ex > size.x || v.my + ey > size.y) continue;
+        for (let k = 0; k <= steps; k++) { const d = -v.w / 2 + v.w * k / steps, x = v.mx + ca * d, y = v.my + sa * d; bs.push([x - h, y - h, x + h, y + h]); }
+        if (!bs.every(q => boxes.every(o => !(q[0] < o[2] && q[2] > o[0] && q[1] < o[3] && q[3] > o[1])))) continue;
+        boxes.push(...bs); pts.push([v.mx, v.my]); placed.set(v.n, pts);
+        text(v.n, v.mx, v.my, font, "#333", an);
+      }
     }
   }
 });
@@ -1143,6 +1210,14 @@ function go(v) {
 const q = document.getElementById("q");
 q.addEventListener("change", () => go(q.value));
 q.addEventListener("keydown", e => { if (e.key === "Enter") { go(q.value); q.blur(); } });
+</script>
+<script>
+// Installable and offline: on https the page caches itself, so the home-screen
+// icon opens it with no internet, GPS included. Opened as a file, this is skipped.
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+}
 </script>
 </body>
 </html>
