@@ -857,10 +857,33 @@ const BaseLayer = L.GridLayer.extend({
 });
 
 // ---------- map ----------
-const map = L.map("m", { preferCanvas: true, minZoom: 8, maxZoom: 18, zoomControl: true, attributionControl: true, doubleClickZoom: false, tapHold: true, zoomSnap: 0.25 })
+const map = L.map("m", { preferCanvas: true, minZoom: 8, maxZoom: 18, zoomControl: true, attributionControl: true, doubleClickZoom: false, tapHold: true, zoomSnap: 0.25, scrollWheelZoom: false })
   .setView([52.515, 13.405], 11);
 map.setMaxBounds([[51.2, 11.1], [53.7, 15.0]]);
 { const h = location.hash.match(/^#(\d+)\/([\d.]+)\/([\d.]+)/); if (h) map.setView([+h[2], +h[3]], +h[1]); }
+// Smooth wheel and trackpad zoom, anchored at the pointer. Leaflet's own wheel
+// zoom waits for the scrolling to stop, then jumps in quarter steps, which
+// feels lurchy on a laptop trackpad.
+(() => {
+  const el = map.getContainer(); let target = null, at = null, raf = 0;
+  const step = () => {
+    const z = map.getZoom(), nz = Math.abs(target - z) < 0.01 ? target : z + (target - z) * 0.3;
+    map.options.zoomSnap = 0; map.setZoomAround(at, nz, { animate: false });
+    if (nz === target) { target = null; raf = 0; map.options.zoomSnap = 0.25; return; }
+    raf = requestAnimationFrame(step);
+  };
+  el.addEventListener("wheel", e => {
+    if (e.target.closest && e.target.closest(".leaflet-control, .panel, #near, #info, input")) return;
+    e.preventDefault();
+    let d = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    d = Math.max(-120, Math.min(120, d));
+    const rate = e.ctrlKey ? 0.012 : 0.004;   // ctrlKey: trackpad pinch, whose deltas are small
+    const base = target === null ? map.getZoom() : target;
+    target = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), base - d * rate));
+    at = map.mouseEventToContainerPoint(e);
+    if (!raf) raf = requestAnimationFrame(step);
+  }, { passive: false });
+})();
 map.attributionControl.setPrefix(false).addAttribution("© OpenStreetMap contributors");
 const baseLayer = new BaseLayer({ maxNativeZoom: 18, keepBuffer: 4 }).addTo(map);
 
