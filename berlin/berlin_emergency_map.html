@@ -702,6 +702,7 @@ html,body{height:100%;margin:0;font-family:-apple-system,Segoe UI,Helvetica,Aria
 #near .r{display:flex;gap:8px;padding:3px 0;border-top:1px solid #eee}
 #near .r .n{flex:1;min-width:0} #near .r .n small{display:block;color:#555;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #near .r .d{white-space:nowrap;color:#333}
+#loc.on{background:#ff00aa;color:#fff;font-weight:600}
 #status{position:absolute;top:56px;left:54px;z-index:1000;padding:6px 10px;display:none}
 </style>
 <link rel="manifest" href="manifest.webmanifest">
@@ -724,7 +725,7 @@ html,body{height:100%;margin:0;font-family:-apple-system,Segoe UI,Helvetica,Aria
 <div id="inst" class="panel" role="dialog" aria-label="Install this map"><p></p><button class="btn go" hidden>Install</button><button class="x" aria-label="Not now">×</button></div>
 <details id="info" class="panel">
   <summary>About this map</summary>
-  <p>Works offline. Tap any point for details. To see the nearest emergency centre, water, hospital and more, <b>press and hold</b> a spot on the map (phone; double-tap and slide to zoom), <b>double-click or right-click</b> it (computer), or press <b>My location</b>.</p>
+  <p>Works offline. Tap any point for details. To see the nearest emergency centre, water, hospital and more, <b>press and hold</b> a spot on the map (phone; double-tap and slide to zoom), <b>double-click or right-click</b> it (computer), or press <b>My location</b> and tap your dot. Your dot follows you as you walk, and so does the map until you drag it; <b>Back to me</b> returns to it, <b>Stop location</b> switches it off.</p>
   <p><b>Use it without internet, GPS included:</b> install it from the online version. Android: Chrome menu ⋮, then <b>Install app</b> or <b>Add to home screen</b>. iPhone: Safari, <b>Share</b>, then <b>Add to Home Screen</b>.</p>
   <p><span class="dot" style="background:#d7191c"></span><b>Emergency centres</b> (Katastrophenschutz-Leuchttürme): in a long, widespread outage, districts may open some of them; listen to the radio for which ones. They give information and can pass on emergency calls when phones are down. Don't count on charging, medical help, food or a bed. Some listed sites aren't ready yet. Reinickendorf also has smaller info points, and Lichtenberg, Mitte and Pankow run mobile centres with changing stops (not on the map).</p>
   <p><span class="dot" style="background:#1a9641"></span><b>Federal emergency wells</b> (BBK): kept for emergency water supply when the mains fail; about 30% of Berlin's pumps don't work. Signed "Kein Trinkwasser" in normal times: follow the authorities' instructions, and boil or treat the water before drinking. Neither removes chemicals.</p>
@@ -1112,9 +1113,10 @@ const fmt = m => m < 1000 ? Math.round(m / 10) * 10 + " m" : (m / 1000).toFixed(
 const nearLayer = L.layerGroup().addTo(map);
 const nearEl = document.getElementById("near");
 let nearAt = 0;
-function closeNear() { nearEl.style.display = "none"; nearLayer.clearLayers(); }
-function nearest(lat, lon, title) {
-  nearLayer.clearLayers(); map.closePopup();
+function closeNear() { nearEl.style.display = "none"; nearLayer.clearLayers(); nearMe = false; }
+function nearest(lat, lon, title, live) {
+  nearMe = false;
+  nearLayer.clearLayers(); if (!live) map.closePopup();
   if (small()) lcEl.style.display = "none";
   const rows = [["centre", "Emergency centre"], ["bbk", "Federal emergency well"], ["pump", "Other street pump"], ["hospital", "Hospital"], ["fire_station", "Fire station"], ["pharmacy", "Pharmacy"], ["supermarket", "Supermarket"], ["hardware", "Hardware store"], ["ubahn", "Underground station"]];
   let html = "<div class='hd'><span>" + title + "</span><button class='x' aria-label='Close'>×</button></div>";
@@ -1132,17 +1134,17 @@ function nearest(lat, lon, title) {
       .bindPopup("<b>" + esc(best[3]) + "</b>" + (best[4] ? "<br>" + esc(best[4]) : "") + "<br>" + fmt(bd) + " " + dir(lat, lon, best[0], best[1]) + " away")
       .addTo(nearLayer);
   }
-  L.circleMarker([lat, lon], { radius: 5, color: "#000", weight: 2, fillColor: "#fff", fillOpacity: 1, interactive: false }).addTo(nearLayer);
+  if (title !== "Nearest to you") L.circleMarker([lat, lon], { radius: 5, color: "#000", weight: 2, fillColor: "#fff", fillOpacity: 1, interactive: false }).addTo(nearLayer);
   nearEl.innerHTML = html + "<div style='color:#666;font-size:12px;padding-top:4px'>Straight-line distance and direction. Tap a dot on the map for details.</div>";
-  nearEl.style.display = "block"; nearEl.scrollTop = 0;
+  nearEl.style.display = "block"; if (!live) nearEl.scrollTop = 0;
   nearEl.querySelector(".x").onclick = closeNear;
   // keep the spot visible above the panel
   const pt = map.latLngToContainerPoint([lat, lon]), H = map.getSize().y, ph = nearEl.offsetHeight;
   const target = Math.max(70, (H - ph) / 2);
-  if (pt.y > H - ph - 30 || pt.y < 60) map.panBy([0, pt.y - target]);
+  if (!live && (pt.y > H - ph - 30 || pt.y < 60)) map.panBy([0, pt.y - target]);
 }
-map.on("contextmenu", e => { nearAt = Date.now(); nearest(e.latlng.lat, e.latlng.lng, "Nearest to this spot"); });
-map.on("dblclick", e => { if (Date.now() - lastTouch < 1500) return; nearAt = Date.now(); nearest(e.latlng.lat, e.latlng.lng, "Nearest to this spot"); });
+map.on("contextmenu", e => { nearAt = Date.now(); unfollow(); nearest(e.latlng.lat, e.latlng.lng, "Nearest to this spot"); });
+map.on("dblclick", e => { if (Date.now() - lastTouch < 1500) return; nearAt = Date.now(); unfollow(); nearest(e.latlng.lat, e.latlng.lng, "Nearest to this spot"); });
 // phones: double-tap zooms in; double-tap and slide zooms (down = in, up = out), like Google Maps
 let lastTouch = 0;
 (() => {
@@ -1180,41 +1182,88 @@ let lastTouch = 0;
 map.on("click", () => { if (Date.now() - nearAt < 700) return; closeNear(); });
 
 // ---------- my location ----------
+// "My location" keeps tracking (watchPosition): the dot moves as you walk and the
+// map follows until you drag it. The nearest list opens only when you tap your
+// dot, and while it is open it updates as you move.
 const status = document.getElementById("status");
 function say(t, ms) { status.textContent = t; status.style.display = "block"; if (ms) setTimeout(() => status.style.display = "none", ms); }
-let me = null;
+const locBtn = document.getElementById("loc");
+let me = null, meRing = null, watchId = null, following = false, lastFix = null, nearMe = false, nearMeAt = null, noFixTimer = null;
+function setBtn() {
+  locBtn.textContent = watchId === null ? "My location" : following ? "Stop location" : "Back to me";
+  locBtn.classList.toggle("on", watchId !== null);
+  locBtn.setAttribute("aria-pressed", watchId !== null);
+}
+function unfollow() { if (following) { following = false; setBtn(); } }
+function centreOn(la, lo) {
+  // centre in the part of the map not covered by the nearest list
+  const pt = map.latLngToContainerPoint([la, lo]), sz = map.getSize();
+  const ph = nearEl.style.display === "block" ? nearEl.offsetHeight + 8 : 0;
+  const d = pt.subtract(L.point(sz.x / 2, Math.max(70, (sz.y - ph) / 2)));
+  if (Math.abs(d.x) > 2 || Math.abs(d.y) > 2) map.panBy(d);
+}
 function showMe(p) {
   status.style.display = "none";
+  clearTimeout(noFixTimer);
   const { latitude: la, longitude: lo, accuracy: acc } = p.coords;
-  if (me) map.removeLayer(me);
-  // Its own look, drawn in the marker pane above every point: a plain blue dot
-  // blended in with the blue pumps and police markers.
-  me = L.layerGroup([L.circle([la, lo], { radius: acc, weight: 1.5, color: "#ff00aa", fillColor: "#ff00aa", fillOpacity: .08, interactive: false }),
-    L.marker([la, lo], { icon: L.divIcon({ className: "me-icon", html: '<div class="me-pulse"></div><div class="me-dot"></div>', iconSize: [44, 44], iconAnchor: [22, 22] }),
-      interactive: false, keyboard: false, zIndexOffset: 10000 })]).addTo(map);
-  map.setView([la, lo], Math.max(map.getZoom(), 15));
-  nearest(la, lo, "Nearest to you");
+  const first = !lastFix;
+  lastFix = [la, lo];
+  if (!me) {
+    meRing = L.circle([la, lo], { radius: acc, weight: 1.5, color: "#ff00aa", fillColor: "#ff00aa", fillOpacity: .08, interactive: false }).addTo(map);
+    // Its own look, drawn in the marker pane above every point: a plain blue dot
+    // blended in with the blue pumps and police markers.
+    me = L.marker([la, lo], { icon: L.divIcon({ className: "me-icon", html: '<div class="me-pulse"></div><div class="me-dot"></div>', iconSize: [44, 44], iconAnchor: [22, 22] }),
+      keyboard: false, zIndexOffset: 10000, title: "You. Tap for what's nearest." })
+      .on("click", () => { nearAt = Date.now(); openNearMe(); }).addTo(map);
+  } else { me.setLatLng([la, lo]); meRing.setLatLng([la, lo]).setRadius(acc); }
+  if (first) { map.setView([la, lo], Math.max(map.getZoom(), 16), { animate: false }); centreOn(la, lo); }
+  else if (following) centreOn(la, lo);
+  if (nearMe && nearEl.style.display === "block" && hav(nearMeAt[0], nearMeAt[1], la, lo) > 20) openNearMe(true);
+}
+function openNearMe(live) {
+  if (!lastFix) return;
+  nearest(lastFix[0], lastFix[1], "Nearest to you", live);
+  nearMe = true; nearMeAt = lastFix;
+  if (following) centreOn(lastFix[0], lastFix[1]);
+}
+function stopLoc() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null; following = false; lastFix = null; clearTimeout(noFixTimer);
+  if (me) { map.removeLayer(me); map.removeLayer(meRing); me = meRing = null; }
+  if (nearMe) closeNear();
+  status.style.display = "none";
+  setBtn();
 }
 const FALLBACK = " Meanwhile: press and hold (phone) or double-click (computer) where you are.";
-document.getElementById("loc").onclick = () => {
+function startLoc() {
   if (!navigator.geolocation) return say("This browser can't share your location." + FALLBACK, 10000);
   if (!window.isSecureContext) return say("This browser won't share your location with a map opened from a file (it only does that for secure web pages). Try opening the file in another browser, such as Firefox." + FALLBACK, 15000);
   say("Finding your location… Offline, the first GPS fix can take a minute or two; it's quicker outdoors or by a window.");
-  let done = false, got = false;
+  const fromFile = location.protocol !== "http:" && location.protocol !== "https:";
   const fail = err => {
-    if (done) return; done = true;
-    if (got) return; // the rough position is already shown
-    const fromFile = location.protocol !== "http:" && location.protocol !== "https:";
-    if (err.code === 1 && fromFile) return say("Phone browsers usually don't share your location with a map opened from a file. Press and hold the map where you are to see what's nearest.", 12000);
-    const why = err.code === 1 ? "Location permission was refused. Allow location for this page in the browser's settings, and check that Location is on in the phone's settings."
-      : err.code === 2 ? "The phone couldn't work out where it is. Check that Location is switched on in the phone's settings. On a computer this usually needs Location Services and internet."
-      : "No GPS fix yet. Try again outdoors or by a window and give it a minute or two.";
-    say(why + " (" + (err.message || "error " + err.code) + ")" + FALLBACK, 15000);
+    if (err.code === 1) {
+      stopLoc();
+      if (fromFile) return say("Phone browsers usually don't share your location with a map opened from a file. Press and hold the map where you are to see what's nearest.", 12000);
+      return say("Location permission was refused. Allow location for this page in the browser's settings, and check that Location is on in the phone's settings." + FALLBACK, 15000);
+    }
+    if (lastFix) return; // keep showing the last position; the watch carries on
+    say((err.code === 2 ? "The phone couldn't work out where it is yet. Check that Location is switched on in the phone's settings. Still trying."
+      : "No GPS fix yet. Still trying; it's quicker outdoors or by a window.") + " (" + (err.message || "error " + err.code) + ")" + FALLBACK, 15000);
   };
-  // quick, rough fix first (a recent or network position), then a precise GPS one
-  navigator.geolocation.getCurrentPosition(p => { if (!done) { got = true; showMe(p); } }, () => {}, { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 });
-  navigator.geolocation.getCurrentPosition(p => { done = true; showMe(p); }, fail, { enableHighAccuracy: true, timeout: 120000, maximumAge: 0 });
+  following = true;
+  // quick, rough fix first (a recent or network position), then keep following the precise one
+  navigator.geolocation.getCurrentPosition(p => { if (watchId !== null && !lastFix) showMe(p); }, () => {}, { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 });
+  watchId = navigator.geolocation.watchPosition(showMe, fail, { enableHighAccuracy: true, maximumAge: 5000 });
+  noFixTimer = setTimeout(() => { if (!lastFix && watchId !== null) fail({ code: 3, message: "no fix after 2 minutes" }); }, 120000);
+  setBtn();
+}
+locBtn.onclick = () => {
+  if (watchId === null) return startLoc();
+  if (following) return stopLoc();
+  following = true; setBtn();
+  if (lastFix) centreOn(lastFix[0], lastFix[1]);
 };
+map.on("dragstart", unfollow);
 
 // ---------- search ----------
 const dl = document.getElementById("ql");
@@ -1224,6 +1273,7 @@ dl.innerHTML = opts.map(o => "<option value=\"" + esc(o) + "\">").join("");
 let hl = null;
 function go(v) {
   v = v.trim(); if (!v) return;
+  unfollow();
   if (hl) { map.removeLayer(hl); hl = null; }
   const cm = v.endsWith(" (emergency centre)") && centreMarkers.get(v.slice(0, -19));
   if (cm) { map.setView(cm.getLatLng(), 16); cm.openPopup(); return; }
